@@ -4,7 +4,9 @@
     make_release.py BUILT OUT RELEASE_TAG
 
 BUILT holds one folder per platform, ``<os>-<arch>/`` (``linux-x86_64``,
-``linux-aarch64``, ``windows-x86_64``), each with the cores that platform
+``linux-aarch64``, ``windows-x86_64``, ``android-arm64-v8a``,
+``android-x86_64``: split at the first hyphen, so an Android ABI stays whole
+as the arch), each with the cores that platform
 built, plus the source archive and the licences archive at its top. OUT
 receives every asset of the release:
 

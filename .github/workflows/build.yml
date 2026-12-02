@@ -2,7 +2,8 @@ name: Build cores
 
 # Builds PokeDaisy's libretro cores from the commit upstream.json pins and publishes them as one
 # release: the cores per platform, their .info files, manifest.json (what OpenEmux reads),
-# SHA256SUMS, the source archive and the licences. Runs when the pin or the build changes on main
+# SHA256SUMS, the source archive and the licences. Platforms: Linux x86_64 / aarch64, Windows x86_64 and
+# Android arm64-v8a / x86_64 (what OpenEmux Android runs). Runs when the pin or the build changes on main
 # (a merged bump PR from check-upstream.yml), or by hand.
 on:
   push:
@@ -185,11 +186,89 @@ jobs:
           path: out/windows-x86_64/*
           if-no-files-found: error
 
+  android:
+    name: Android ${{ matrix.abi }}
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The NDK PokeDaisy's own Android app builds with. API 26 is OpenEmux Android's minSdk.
+      NDK_VERSION: 28.2.13676358
+      API: 26
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build python3
+      - name: NDK
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          ndk="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION"
+          test -f "$ndk/build/cmake/android.toolchain.cmake"
+          echo "NDK=$ndk" >> "$GITHUB_ENV"
+          echo "LLVM=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
+      - run: scripts/fetch_source.sh src
+      # Every core takes android/noipo.cmake: armGBA's LTO breaks emulated TLS below API 29 (see the file).
+      - name: GB / GBC (mGBA)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          cmake -G Ninja -S libretro -B build/gbc -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_PROJECT_INCLUDE="$GITHUB_WORKSPACE/android/noipo.cmake"
+          cmake --build build/gbc --target pokedaisy_gbc_libretro
+      - name: GBA (armGBA)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          cmake -G Ninja -S libretro/armgba -B build/gba -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_PROJECT_INCLUDE="$GITHUB_WORKSPACE/android/noipo.cmake"
+          cmake --build build/gba --target pokedaisy_gba_libretro
+      - name: NDS (DSperate, with the Android fixes in android/ds)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          cmake -G Ninja -S "$GITHUB_WORKSPACE/android/ds" -B build/ds -DPD_SRC="$PWD" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_PROJECT_INCLUDE="$GITHUB_WORKSPACE/android/noipo.cmake"
+          cmake --build build/ds --target pokedaisy_ds_libretro
+          mv build/ds/ds/pokedaisy_ds_libretro.so build/ds/
+      - name: Collect
+        run: |
+          out=out/android-${{ matrix.abi }}
+          mkdir -p "$out"
+          for core in build/gbc/pokedaisy_gbc_libretro.so build/gba/pokedaisy_gba_libretro.so build/ds/pokedaisy_ds_libretro.so; do
+            if [ ! -f "src/$core" ]; then
+              echo "::warning::$core was not built for ${{ matrix.abi }}"
+              continue
+            fi
+            # A core the app downloads must need nothing but the system's libraries: there is nothing beside it.
+            needed=$("$LLVM/llvm-readelf" -d "src/$core" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | tr '\n' ' ')
+            echo "$(basename "$core") needs: $needed"
+            for lib in $needed; do
+              case $lib in libc.so|libm.so|libdl.so|liblog.so) ;; *) echo "::error::$core needs $lib"; exit 1 ;; esac
+            done
+            exports=$("$LLVM/llvm-nm" -D --defined-only "src/$core")
+            for sym in retro_init retro_run retro_load_game retro_get_system_info retro_api_version; do
+              case $exports in *" $sym"*) ;; *) echo "::error::$core does not export $sym"; exit 1 ;; esac
+            done
+            "$LLVM/llvm-strip" --strip-unneeded -o "$out/$(basename "$core")" "src/$core"
+          done
+          ls -la "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.abi }}
+          path: out/android-${{ matrix.abi }}/*
+          if-no-files-found: error
+
   release:
     name: Release
-    needs: [source, linux, windows]
-    # A platform that built nothing fails its job; the others still ship.
-    if: ${{ !cancelled() && needs.source.result == 'success' }}
+    needs: [source, linux, windows, android]
+    # A platform that built nothing fails its job; the others still ship. Only main publishes: a run by hand on
+    # another branch builds and stops there.
+    if: ${{ !cancelled() && needs.source.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

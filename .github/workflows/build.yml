@@ -1,0 +1,217 @@
+name: Build cores
+
+# Builds PokeDaisy's libretro cores from the commit upstream.json pins and publishes them as one
+# release: the cores per platform, their .info files, manifest.json (what OpenEmux reads),
+# SHA256SUMS, the source archive and the licences. Runs when the pin or the build changes on main
+# (a merged bump PR from check-upstream.yml), or by hand.
+on:
+  push:
+    branches: [main]
+    paths: [upstream.json, cores.json, scripts/**, .github/workflows/build.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-cores
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Source archive and licences
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.pin.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pin
+        run: echo "tag=$(jq -r .tag upstream.json)" >> "$GITHUB_OUTPUT"
+      - name: Fetch the pinned source
+        run: scripts/fetch_source.sh "$RUNNER_TEMP/pokedaisy"
+      - name: Archive it
+        run: |
+          tag=${{ steps.pin.outputs.tag }}
+          mkdir -p dist
+          tar --exclude-vcs -C "$RUNNER_TEMP" -czf "dist/pokedaisy-$tag-source.tar.gz" pokedaisy
+          src="$RUNNER_TEMP/pokedaisy"
+          lic="$RUNNER_TEMP/licenses"
+          mkdir -p "$lic"
+          cp "$src/LICENSE" "$lic/PokeDaisy-LICENSE.txt"
+          cp "$src/NOTICE" "$lic/PokeDaisy-NOTICE.txt"
+          cp NOTICE "$lic/openemux-cores-NOTICE.txt"
+          cp -r "$src/third_party/licenses" "$lic/pokedaisy-third-party"
+          for pair in mgba:mGBA armgba:armGBA zlib:zlib dsperate-lr:dsperate-lr dsperate-lr/DSperate:DSperate melonds:melonDS; do
+            dir=${pair%%:*}; name=${pair#*:}
+            found=0
+            for f in "$src/third_party/$dir"/LICENSE* "$src/third_party/$dir"/COPYING*; do
+              [ -f "$f" ] && cp "$f" "$lic/$name-$(basename "$f").txt" && found=1
+            done
+            [ $found = 1 ] || { echo "::error::no licence file in third_party/$dir"; exit 1; }
+          done
+          for f in src/core/bios/LICENSE.freebios src/core/cart/miniz/LICENSE; do
+            p="$src/third_party/dsperate-lr/DSperate/$f"
+            [ -f "$p" ] && cp "$p" "$lic/DSperate-$(echo "$f" | tr / _).txt"
+          done
+          ls "$lic"
+          tar -C "$RUNNER_TEMP" -czf "dist/pokedaisy-$tag-licenses.tar.gz" licenses
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04: the cores need glibc 2.35 at most.
+          - arch: x86_64
+            os: ubuntu-22.04
+          - arch: aarch64
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build python3 zlib1g-dev
+      - run: scripts/fetch_source.sh src
+      - name: GB / GBC (mGBA)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          cmake -G Ninja -S libretro -B build/gbc -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build/gbc --target pokedaisy_gbc_libretro
+          sh libretro/test/check_exports.sh build/gbc/pokedaisy_gbc_libretro.so
+      - name: GBA (armGBA)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          cmake -G Ninja -S libretro/armgba -B build/gba -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build/gba --target pokedaisy_gba_libretro
+          sh libretro/test/check_exports.sh build/gba/pokedaisy_gba_libretro.so
+      - name: NDS (DSperate)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          cmake -G Ninja -S linux/libretro-ds -B build/ds -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build/ds --target pokedaisy_ds_libretro
+          sh libretro/test/check_exports.sh build/ds/pokedaisy_ds_libretro.so
+      - name: Collect
+        run: |
+          mkdir -p out/linux-${{ matrix.arch }}
+          for core in build/gbc/pokedaisy_gbc_libretro.so build/gba/pokedaisy_gba_libretro.so build/ds/pokedaisy_ds_libretro.so; do
+            if [ -f "src/$core" ]; then
+              strip --strip-unneeded -o "out/linux-${{ matrix.arch }}/$(basename "$core")" "src/$core"
+              # The newest glibc symbol each core asks for: it must load on the app's oldest distribution.
+              echo "$(basename "$core"): $(objdump -T "src/$core" | grep -oE 'GLIBC_2\.[0-9]+' | sort -t. -k2 -n | tail -1)"
+            else
+              echo "::warning::$core was not built on ${{ matrix.arch }}"
+            fi
+          done
+          ls -la out/linux-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: out/linux-${{ matrix.arch }}/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git patch
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-zlib mingw-w64-x86_64-python
+      - run: scripts/fetch_source.sh src
+      # Every core links its runtime and zlib statically: a core .dll that RetroArch loads must
+      # need nothing beside it (upstream ships libgcc/libwinpthread/zlib1 DLLs with its own host).
+      - name: GB / GBC (mGBA)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          cmake -G Ninja -S libretro -B build/gbc -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_SHARED_LINKER_FLAGS=-static -DZLIB_LIBRARY=/mingw64/lib/libz.a -DZLIB_INCLUDE_DIR=/mingw64/include
+          cmake --build build/gbc --target pokedaisy_gbc_libretro
+      - name: GBA (armGBA, interpreter)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          # ARMGBA_JIT=OFF: armGBA's x64 recompiler emits SysV calls and crashes on Win64 (upstream's note).
+          cmake -G Ninja -S libretro/armgba -B build/gba -DCMAKE_BUILD_TYPE=Release -DARMGBA_JIT=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_SHARED_LINKER_FLAGS=-static -DZLIB_LIBRARY=/mingw64/lib/libz.a -DZLIB_INCLUDE_DIR=/mingw64/include
+          cmake --build build/gba --target pokedaisy_gba_libretro
+      - name: NDS (melonDS)
+        continue-on-error: true
+        working-directory: src
+        run: |
+          cmake -G Ninja -S windows/ds-core -B build/ds -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_MODULE_LINKER_FLAGS=-static -DCMAKE_SHARED_LINKER_FLAGS=-static \
+            -DZLIB_LIBRARY=/mingw64/lib/libz.a -DZLIB_INCLUDE_DIR=/mingw64/include
+          cmake --build build/ds
+      - name: Collect
+        run: |
+          mkdir -p out/windows-x86_64
+          for core in build/gbc/pokedaisy_gbc_libretro.dll build/gba/pokedaisy_gba_libretro.dll build/ds/pokedaisy_ds_libretro.dll; do
+            if [ ! -f "src/$core" ]; then
+              echo "::warning::$core was not built on Windows"
+              continue
+            fi
+            deps=$(objdump -p "src/$core" | grep 'DLL Name' | awk '{print $3}')
+            echo "$(basename "$core") imports: $(echo $deps)"
+            if echo "$deps" | grep -qiE '^(lib.*|zlib1)\.dll$'; then
+              echo "::error::$core needs a MinGW runtime DLL beside it"
+              exit 1
+            fi
+            strip --strip-unneeded -o "out/windows-x86_64/$(basename "$core")" "src/$core"
+          done
+          ls -la out/windows-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: out/windows-x86_64/*
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: [source, linux, windows]
+    # A platform that built nothing fails its job; the others still ship.
+    if: ${{ !cancelled() && needs.source.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+      - name: Assemble
+        run: |
+          mv built/source/*.tar.gz built/ && rmdir built/source
+          tag="pokedaisy-${{ needs.source.outputs.tag }}-b${{ github.run_number }}"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          python3 scripts/make_release.py built release "$tag"
+          (cd release && sha256sum -c SHA256SUMS)
+          cat release/manifest.json
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=$(find release -type f ! -name notes.md | sort)
+          gh release create "$TAG" $assets --target "$GITHUB_SHA" --latest \
+            --title "PokeDaisy ${{ needs.source.outputs.tag }} (build ${{ github.run_number }})" \
+            --notes-file release/notes.md

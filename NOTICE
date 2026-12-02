@@ -1,0 +1,33 @@
+openemux-cores
+https://github.com/guilhermefeitosa66/openemux-cores
+
+The cores this repository builds and publishes are PokeDaisy's libretro cores, compiled
+unchanged from PokeDaisy's source:
+
+    Based on PokeDaisy by Lidor Itzhari - https://github.com/lidor30/pokedaisy
+
+PokeDaisy, Copyright (C) 2026 Lidor Itzhari, is free software under the GNU General Public
+License version 3 with an additional term under its section 7(b): the attribution above must be
+preserved by anyone who conveys it, in source or compiled form. Every release here carries the
+exact upstream tag and commit, the source archive of the tree the cores were built from, and
+PokeDaisy's LICENSE and NOTICE.
+
+Third-party components inside the released cores (full texts in each release's licences archive):
+
+- mGBA, Copyright (c) 2013-2022 Jeffrey Pfau and contributors, Mozilla Public License 2.0
+  (the GB / GBC core), with its bundled blip_buf (LGPL 2.1) and inih (BSD).
+- armGBA, Copyright (c) 2026 Magnominus, Mozilla Public License 2.0 (the GBA core), with
+  libretro-common (MIT) and the LZMA SDK (public domain); its Gambatte side is not built.
+- zlib, Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler, zlib License.
+- DSperate and dsperate-lr, GNU GPL 3.0 or later (the Linux NDS core), with FreeBIOS (BSD
+  2-clause), miniz (MIT) and tiny-AES-c (Unlicense).
+- melonDS, Copyright (c) melonDS team, GNU GPL 3.0 (the Windows NDS core), with its bundled
+  libraries as listed in PokeDaisy's NOTICE.
+- libretro.h, MIT.
+
+Pokemon and all related names are trademarks of Nintendo, Game Freak, Creatures and The Pokemon
+Company. No ROMs, BIOS files or game data are included. This repository is not affiliated with
+PokeDaisy or any of them.
+
+The build scripts and workflows of this repository (everything but the released binaries) are
+under the MIT License, see LICENSE.

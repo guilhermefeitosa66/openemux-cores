@@ -1,0 +1,43 @@
+name: Check upstream
+
+# Once a month: is there a newer stable PokeDaisy? If so, open a PR moving upstream.json to it.
+# Nothing is built until a maintainer reviews and merges that PR (build.yml runs on the merge).
+on:
+  schedule:
+    - cron: '17 6 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest stable tag
+        id: check
+        run: echo "tag=$(python3 scripts/check_upstream.py)" >> "$GITHUB_OUTPUT"
+      - name: Open the bump PR
+        if: steps.check.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          branch="bump/$TAG"
+          if gh pr list --head "$branch" --state open --json number --jq '.[0].number' | grep -q .; then
+            echo "A PR for $TAG is already open."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -am "Bump PokeDaisy to $TAG"
+          git push --force origin "$branch"
+          commit=$(jq -r .commit upstream.json)
+          repo=$(jq -r .repository upstream.json)
+          gh pr create --base main --head "$branch" --title "Bump PokeDaisy to $TAG" --body "PokeDaisy published a new stable release, [$TAG]($repo/-/tags/$TAG) (commit \`$commit\`).
+
+          Before merging: read the upstream changes since the current pin, and check the NOTICE's attribution term has not changed. Merging builds and publishes the cores (build.yml)."

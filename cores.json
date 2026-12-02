@@ -3,27 +3,34 @@
   "cores": [
     {
       "core": "pokedaisy_gbc_libretro",
-      "corename": "PokeDaisy GB",
+      "corename": "PokeDaisy (Game Boy, Game Boy Color)",
       "display_name": "PokeDaisy (Game Boy, Game Boy Color)",
-      "systems": ["GB", "GBC"],
+      "systems": [
+        "GB",
+        "GBC"
+      ],
       "database": "Nintendo - Game Boy|Nintendo - Game Boy Color",
       "supported_extensions": "gb|gbc|sgb",
       "emulator": "mGBA (MPL 2.0)"
     },
     {
       "core": "pokedaisy_gba_libretro",
-      "corename": "PokeDaisy GBA",
+      "corename": "PokeDaisy (Game Boy Advance)",
       "display_name": "PokeDaisy (Game Boy Advance)",
-      "systems": ["GBA"],
+      "systems": [
+        "GBA"
+      ],
       "database": "Nintendo - Game Boy Advance",
       "supported_extensions": "gba",
       "emulator": "armGBA (MPL 2.0)"
     },
     {
       "core": "pokedaisy_ds_libretro",
-      "corename": "PokeDaisy DS",
+      "corename": "PokeDaisy (Nintendo DS)",
       "display_name": "PokeDaisy (Nintendo DS)",
-      "systems": ["NDS"],
+      "systems": [
+        "NDS"
+      ],
       "database": "Nintendo - Nintendo DS",
       "supported_extensions": "nds",
       "emulator": "DSperate through dsperate-lr on Linux, melonDS on Windows (GPL 3.0)"
